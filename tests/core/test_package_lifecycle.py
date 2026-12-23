@@ -238,6 +238,48 @@ def test_install_package_registers_generic_extensions():
     assert received == [handler, "later"]
 
 
+def test_typed_package_ports_validate_required_and_cardinality():
+    from muscles.core import ApplicationRegistry, PackageExtension, PackagePort
+
+    registry = ApplicationRegistry()
+    port = PackagePort("example.renderer.v1", version=1, cardinality="single")
+    received = []
+    registry.subscribe_extensions(port, received.append, required=True)
+    registry.add_extension(PackageExtension(port, "renderer"))
+    assert received == ["renderer"]
+    registry.validate_ports()
+    assert registry.extension_values(port) == ("renderer",)
+
+    try:
+        registry.add_extension(PackageExtension(port, "duplicate"))
+    except ValueError as exc:
+        assert "only one provider" in str(exc)
+    else:
+        raise AssertionError("single provider port accepted a second contribution")
+
+
+def test_typed_package_port_is_order_independent_and_required_is_checked_at_bootstrap():
+    from muscles.core import ApplicationRegistry, PackageExtension, PackagePort
+
+    port = PackagePort("example.documents.v1", cardinality="many")
+    registry = ApplicationRegistry()
+    registry.add_extension(PackageExtension(port, "provider-first"))
+    received = []
+    registry.subscribe_extensions(port, received.append, required=True)
+    registry.add_extension(PackageExtension(port, "provider-later"))
+    assert received == ["provider-first", "provider-later"]
+    registry.validate_ports()
+
+    missing = ApplicationRegistry()
+    missing.subscribe_extensions(port, lambda _: None, required=True)
+    try:
+        missing.validate_ports()
+    except ValueError as exc:
+        assert "example.documents.v1" in str(exc)
+    else:
+        raise AssertionError("required port without a provider passed validation")
+
+
 def test_install_package_accepts_partial_package_without_optional_hooks():
     app = DemoApp()
 
@@ -248,6 +290,77 @@ def test_install_package_accepts_partial_package_without_optional_hooks():
     assert contract["packages"] == [{"namespace": "partial", "name": "PartialPackage"}]
     assert contract["capabilities"] == {}
     assert doctor_application(app) == {"status": "ok", "packages": {}}
+
+
+def test_package_ports_merge_compatible_owners_and_route_extensions_by_owner_and_kind():
+    from muscles.core import ApplicationRegistry, PackageExtension, PackagePort, PackagePortKind
+
+    sites_port = PackagePort(
+        "content.extensions", owner="sites", kinds={PackagePortKind.UI, PackagePortKind.HANDLER}
+    )
+    creator_port = PackagePort(
+        "content.extensions", owner="creator", kinds={PackagePortKind.UI, PackagePortKind.HANDLER}
+    )
+    registry = ApplicationRegistry()
+    sites_values, creator_values = [], []
+    registry.add_extension(PackageExtension(sites_port, "shared-ui", kind=PackagePortKind.UI))
+    registry.subscribe_extensions(sites_port, sites_values.append)
+    registry.subscribe_extensions(creator_port, creator_values.append)
+
+    registry.add_extension(PackageExtension(sites_port, "creator-handler", kind="handler", owner="creator"))
+
+    assert sites_values == ["shared-ui"]
+    assert creator_values == ["shared-ui", "creator-handler"]
+    assert registry.extension_values(sites_port) == ("shared-ui",)
+    assert registry.extension_values(creator_port) == ("shared-ui", "creator-handler")
+
+
+def test_package_port_rejects_incompatible_same_id_or_unsupported_extension_kind():
+    from muscles.core import ApplicationRegistry, PackageExtension, PackagePort, PackagePortKind
+
+    registry = ApplicationRegistry()
+    ui_port = PackagePort("content.extensions", owner="sites", kinds={PackagePortKind.UI})
+    registry.subscribe_extensions(ui_port, lambda _: None)
+
+    try:
+        registry.subscribe_extensions(
+            PackagePort("content.extensions", owner="creator", kinds={PackagePortKind.CAPABILITY}),
+            lambda _: None,
+        )
+    except ValueError as exc:
+        assert "Conflicting package port contract" in str(exc)
+    else:
+        raise AssertionError("same port id accepted incompatible contribution kinds")
+
+    try:
+        registry.add_extension(PackageExtension(ui_port, "wrong-kind", kind=PackagePortKind.POLICY))
+    except ValueError as exc:
+        assert "does not accept kind" in str(exc)
+    else:
+        raise AssertionError("port accepted an unsupported contribution kind")
+
+
+def test_package_port_requires_kind_for_typed_extension_and_owner_for_scoped_delivery():
+    from muscles.core import ApplicationRegistry, PackageExtension, PackagePort, PackagePortKind
+
+    port = PackagePort("content.extensions", owner="sites", kinds={PackagePortKind.UI})
+    registry = ApplicationRegistry()
+    received = []
+    registry.subscribe_extensions(port, received.append)
+
+    try:
+        registry.add_extension(PackageExtension(port, "untyped"))
+    except ValueError as exc:
+        assert "requires an extension kind" in str(exc)
+    else:
+        raise AssertionError("typed port accepted an untyped extension")
+
+    try:
+        PackagePort("content.extensions", owner="", kinds={PackagePortKind.UI})
+    except ValueError as exc:
+        assert "owner" in str(exc)
+    else:
+        raise AssertionError("port accepted an empty owner")
 
 
 def test_install_package_accepts_package_without_runtime_hook():

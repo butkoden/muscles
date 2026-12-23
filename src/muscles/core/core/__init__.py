@@ -27,6 +27,7 @@ from .runtime_mode import is_production
 from .inspection import inspect_application
 from .generator import GenerationRequest, GeneratorProvider, GeneratorRegistry
 from .registry import ApplicationRegistry, get_application_registry
+from .ports import PackagePort, PackagePortKind
 from .package_context import get_package, set_package, reset_package
 from .application_proxy import application
 from .application_context import (
@@ -109,6 +110,8 @@ __all__ = (
     "is_production",
     "inspect_application",
     "ApplicationRegistry",
+    "PackagePort",
+    "PackagePortKind",
     "get_application_registry",
     "ActionContext",
     "ActionContract",

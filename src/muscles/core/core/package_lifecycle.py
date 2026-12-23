@@ -12,6 +12,7 @@ from typing import Any, Mapping
 from .actions import ActionContract, register_action
 from .container import DependencyContainer
 from .registry import get_application_registry
+from .ports import PackagePort, PackagePortKind
 from .package_context import set_package, reset_package
 from .module_loader import ModuleLoader
 
@@ -51,8 +52,21 @@ class PackageService:
 
 @dataclass(frozen=True)
 class PackageExtension:
-    target: str
+    target: str | PackagePort
     value: Any
+    kind: PackagePortKind | str | None = None
+    owner: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind is not None:
+            try:
+                object.__setattr__(self, "kind", PackagePortKind(self.kind))
+            except ValueError as exc:
+                raise ValueError(f"Unknown package extension kind: {self.kind}") from exc
+        if self.owner is not None and (not isinstance(self.owner, str) or not self.owner.strip()):
+            raise ValueError("Package extension owner must be a non-empty package name")
+        if self.owner is not None:
+            object.__setattr__(self, "owner", self.owner.strip())
 
 
 class MusclesPackage(ModuleLoader):
@@ -65,10 +79,22 @@ class MusclesPackage(ModuleLoader):
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
 
+        # Reuse an inherited package initializer when the subclass doesn't
+        # override it; wrapping it again would load package modules twice.
+        if "__init__" not in cls.__dict__ and cls.__init__ is not object.__init__:
+            return
+
         original_init = cls.__init__
+        # Packages may intentionally rely on the default object initializer.
+        # App construction still passes (app, config), so don't forward those
+        # arguments to object.__init__ (which rejects them).
+        uses_object_init = original_init is object.__init__
 
         def init(self, *args, **kwargs):
-            original_init(self, *args, **kwargs)
+            if uses_object_init:
+                original_init(self)
+            else:
+                original_init(self, *args, **kwargs)
             self.load()
 
         cls.__init__ = init
